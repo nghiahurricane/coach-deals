@@ -3,6 +3,10 @@ on:
   schedule:
     - cron: "0 23 * * *"  # 8:00 sáng giờ Nhật (23:00 UTC hôm trước); GitHub có thể chạy trễ 5–30 phút
   workflow_dispatch:       # nút "Run workflow" để chạy tay
+    inputs:
+      limit:
+        description: "Chỉ gửi N mẫu (để thử); để trống = gửi hết"
+        required: false
 jobs:
   send:
     runs-on: ubuntu-latest
@@ -11,8 +15,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install requests
-      - run: python coach_deals.py
+      - run: pip install requests pillow
+      - run: python coach_deals.py ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

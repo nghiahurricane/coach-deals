@@ -1,4 +1,4 @@
-"""Mỗi sáng: lấy TẤT CẢ mẫu Coach Outlet JP giảm ≥30%, dưới 50.000円, gửi album ảnh qua Telegram.
+"""Mỗi sáng: lấy TẤT CẢ túi/ví Coach Outlet JP giảm ≥30%, dưới 50.000円, gửi ảnh ghép qua Telegram.
 
 Nguồn: shop Coach Outlet chính thức trên Rakuten Fashion.
   python coach_deals.py            # gửi thật
@@ -6,27 +6,45 @@ Nguồn: shop Coach Outlet chính thức trên Rakuten Fashion.
   python coach_deals.py --limit 3  # chỉ lấy 3 mẫu (để thử)
   python coach_deals.py getid      # in chat_id của những ai đã nhắn bot
 """
-import functools, html, json, os, sys, time, datetime
+import functools, html, io, json, os, re, sys, time, datetime
 from pathlib import Path
 import requests
+from PIL import Image, ImageDraw, ImageFont
 
 SHOP = "https://brandavenue.rakuten.co.jp/ba/shop-coachoutlet/"
 IMG = "https://shop.r10s.jp/stylife/cabinet/item/{folder}/{name}_{n}.jpg"
 MIN_DISCOUNT = 30   # % giảm tối thiểu
 MAX_PRICE = 50000   # giá bán phải dưới mức này (yên)
-N_HOT = 20          # 20 mẫu đầu theo thứ tự bán chạy được gắn 🔥
+N_HOT = 20          # 20 mẫu bán chạy nhất được gắn 🔥
 PHOTOS_PER_ITEM = 4
 TZ_HOURS = 9        # giờ Nhật, dùng cho ngày trên tin nhắn
+CONTACT = ("FB: Thư Ngô", "ZL: 0855525529")  # chữ ở chân ảnh ghép
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) coach-deals/1.0"}
-CFG = Path(__file__).with_name("telegram.json")
+HERE = Path(__file__).parent
+CFG = HERE / "telegram.json"
+FONTS = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/arialbd.ttf"]
+
+# loại Rakuten -> (hashtag, tên hiển thị); thứ tự ở đây = thứ tự gửi
+CATS = {"ショルダーバッグ": ("tui_deo_vai", "Túi đeo vai"), "トートバッグ": ("tui_tote", "Túi tote"),
+        "ハンドバッグ": ("tui_xach_tay", "Túi xách tay"), "ボディバッグ・ウエストポーチ": ("tui_bao_tu", "Túi bao tử"),
+        "リュック・バックパック": ("balo", "Balo"), "ビジネスバッグ・ブリーフケース": ("cap_cong_so", "Cặp công sở"),
+        "財布": ("vi", "Ví"), "コインケース・小銭入れ・札入れ": ("vi_xu", "Ví xu, ví tiền"),
+        "名刺入れ・カードケース": ("vi_the", "Ví thẻ")}
+OTHER = ("tui_khac", "Túi khác")
+
+
+def today():
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=TZ_HOURS)).strftime("%d/%m")
+
+
+def state_of(url, **params):
+    h = requests.get(url, params=params, headers=UA, timeout=30).text
+    return json.JSONDecoder().raw_decode(h, h.index("{", h.index("window.__INITIAL_STATE__")))[0]
 
 
 def fetch(page=1):
     """Một trang 60 mẫu, sắp theo bán chạy (sort=2, 人気順)."""
-    h = requests.get(SHOP, params={"sort": 2, "page": page}, headers=UA, timeout=30).text
-    i = h.index("{", h.index("window.__INITIAL_STATE__"))
-    state, _ = json.JSONDecoder().raw_decode(h, i)
-    return state["item"]["data"]
+    return state_of(SHOP, sort=2, page=page)["item"]["data"]
 
 
 def fetch_all():
@@ -63,23 +81,97 @@ def pick(items):
 @functools.cache  # nhiều màu cùng tên mẫu -> chỉ dịch một lần
 def translate(text, lang):
     # shortcut: endpoint web miễn phí, không chính thức của Google Translate; nếu bị chặn thì đổi sang API có key
+    for wait in (10, 30, 60, None):
+        try:
+            r = requests.get("https://translate.googleapis.com/translate_a/single",
+                             params={"client": "gtx", "sl": "ja", "tl": lang, "dt": "t", "q": text}, timeout=20)
+            r.raise_for_status()
+            return html.escape("".join(seg[0] for seg in r.json()[0]))  # escape để & < không làm hỏng HTML của Telegram
+        except Exception:
+            if wait is None: return ""  # dịch lỗi thì vẫn gửi tên tiếng Nhật
+            time.sleep(wait)  # thường là 429 (gọi quá nhiều) -> đợi rồi thử lại
+
+
+def parse_exp(exp):
+    """Mô tả Rakuten -> (kích thước, các dòng đặc điểm ngắn tiếng Nhật)."""
+    m = re.search(r"縦([\d.]+)cm\s*[x×]\s*横([\d.]+)cm(?:\s*[x×]\s*マチ([\d.]+)cm)?", exp)
+    size = (f"Cao {m[1]} × Rộng {m[2]}" + (f" × Dày {m[3]}" if m[3] else "") + " cm") if m else ""
+    lines = [l.strip().lstrip("・").strip() for l in exp.split("【COACH")[0].split("<br>")[1:]]
+    keep = [l for l in lines if 0 < len(l) <= 60 and not l.startswith(("※", "【")) and "表示価格" not in l
+            and not (m and m[0] in l)]
+    return size, keep[:6]
+
+
+@functools.cache  # một lần cho mỗi mẫu, dùng chung cho mọi màu
+def details(model_cd):
     try:
-        r = requests.get("https://translate.googleapis.com/translate_a/single",
-                         params={"client": "gtx", "sl": "ja", "tl": lang, "dt": "t", "q": text}, timeout=20)
-        r.raise_for_status()
-        return html.escape("".join(seg[0] for seg in r.json()[0]))  # escape để & < không làm hỏng HTML của Telegram
+        exp = state_of(f"https://brandavenue.rakuten.co.jp/item/{model_cd}/")["itemDetail"]["data"]["product"]["product_exp"]
     except Exception:
-        return ""  # dịch lỗi thì vẫn gửi tên tiếng Nhật
+        return "", ""
+    size, specs = parse_exp(exp)
+    vi = translate("\n".join(specs), "vi") if specs else ""
+    out = []
+    for l in vi.splitlines():  # caption Telegram tối đa 1024 ký tự -> phần đặc điểm giữ ≤350
+        if l.strip() and sum(map(len, out)) + len(l) < 350: out.append(f"• {l.strip()}")
+    return size, "\n".join(out)
 
 
-def caption(x, i, n):
+def cat_of(x):
+    return CATS.get(x.get("category_m_name", ""), OTHER)
+
+
+def price_tag(p):
+    return next(f"#duoi{m}man" for m in (1, 2, 3, 5) if p < m * 10000)
+
+
+def caption(x):
     name = x["product_name"].replace("【公式】", "").strip()
     names = "\n".join(f"{flag} {t}" for flag, t in (("🇬🇧", translate(name, "en")), ("🇻🇳", translate(name, "vi"))) if t)
+    size, specs = details(x["model_cd"])
     url = f"https://brandavenue.rakuten.co.jp/item/{x['model_cd']}/?product_color_cd={x['sku_cd']}"
-    tag = "🔥 Bán chạy · " if i <= N_HOT else ""
-    return (f"{tag}#{i}/{n}\n<b>{html.escape(name)}</b>\n{names}\nMàu: {x['product_color_name']}\n"
-            f"Giá: <b>{x['real_selling_price']}</b>  (gốc <s>{x['fixed_price_add_tax']}</s>)  "
-            f"<b>-{x['discount_rate']}%</b>\n{url}")
+    lines = [f"{'🔥 Bán chạy · ' if x['hot'] else ''}#sp{x['no']} · {today()}", f"<b>{html.escape(name)}</b>", names,
+             f"Màu: {x['product_color_name']}", f"📏 {size}" if size else "", specs,
+             f"Giá: <b>{x['real_selling_price']}</b>  (gốc <s>{x['fixed_price_add_tax']}</s>)  <b>-{x['discount_rate']}%</b>",
+             f"#{cat_of(x)[0]} {price_tag(yen(x['real_selling_price']))}", url]
+    return "\n".join(l for l in lines if l)
+
+
+def font(size):
+    for f in FONTS:
+        if os.path.exists(f): return ImageFont.truetype(f, size)
+    return ImageFont.load_default(size)
+
+
+def fit(img, w, h):  # thu nhỏ vừa ô, phần thừa tô màu nền xám của ảnh
+    cell = Image.new("RGB", (w, h), img.getpixel((2, 2)))
+    img = img.copy(); img.thumbnail((w, h))
+    cell.paste(img, ((w - img.width) // 2, (h - img.height) // 2))
+    return cell
+
+
+def collage(imgs, discount):
+    """Ảnh 1 to bên trái, ảnh 2-4 xếp dọc bên phải, huy hiệu % giảm, chân ảnh có FB/Zalo + QR."""
+    W, H, MAIN, FOOT, GAP = 1200, 1760, 790, 260, 8
+    body, side_w = H - FOOT, W - MAIN - GAP
+    ims = [Image.open(io.BytesIO(b)).convert("RGB") for b in imgs]
+    out = Image.new("RGB", (W, H), "white")
+    out.paste(fit(ims[0], MAIN, body), (0, 0))
+    ch = (body - 2 * GAP) // 3
+    for k in range(3):
+        cell = fit(ims[k + 1], side_w, ch) if k + 1 < len(ims) else Image.new("RGB", (side_w, ch), (240, 240, 240))
+        out.paste(cell, (MAIN + GAP, k * (ch + GAP)))
+    d = ImageDraw.Draw(out)
+    d.ellipse((22, 22, 232, 232), fill=(225, 30, 45), outline="white", width=7)
+    d.text((127, 92), "GIẢM", font=font(36), fill="white", anchor="mm")
+    d.text((127, 150), f"{discount}%", font=font(64), fill="white", anchor="mm")
+    d.rectangle((0, body, W, H), fill=(27, 27, 34))
+    d.rectangle((0, body, W, body + 8), fill=(225, 30, 45))
+    d.text((50, body + 45), CONTACT[0], font=font(76), fill="white")
+    d.text((50, body + 145), CONTACT[1], font=font(76), fill="white")
+    qr = Image.open(HERE / "qr.png").convert("RGB").resize((215, 215))
+    out.paste(qr, (W - 215 - 45, body + 8 + (FOOT - 8 - 215) // 2))
+    buf = io.BytesIO(); out.save(buf, "JPEG", quality=88)
+    return buf.getvalue()
 
 
 def photos(x):
@@ -93,6 +185,19 @@ def photos(x):
     return out
 
 
+def index_msgs(deals):
+    """Danh mục cả ngày, chia theo loại; bấm #spN để nhảy tới mẫu đó."""
+    out, cur, last = [], f"📋 <b>Danh mục {today()}</b> – bấm #spSỐ để xem mẫu, bấm 🔍 trong chat để tìm theo tên\n", None
+    for x in deals:
+        tag, label = cat_of(x)
+        line = ("" if tag == last else f"\n<b>{label}</b> #{tag}\n") + \
+               f"#sp{x['no']} {html.escape(x['vi'][:38])} · {x['real_selling_price']} -{x['discount_rate']}%\n"
+        last = tag
+        if len(cur) + len(line) > 4000: out.append(cur); cur = ""
+        cur += line
+    return out + [cur]
+
+
 def tg(cfg, method, **kw):
     for _ in range(10):
         r = requests.post(f"https://api.telegram.org/bot{cfg['token']}/{method}", timeout=60, **kw).json()
@@ -104,24 +209,30 @@ def tg(cfg, method, **kw):
 
 
 def send(cfg, chat_id, deals):
-    today = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=TZ_HOURS)).strftime("%d/%m")
     tg(cfg, "sendMessage", data={"chat_id": chat_id, "parse_mode": "HTML",
-       "text": f"☀️ <b>Coach Outlet JP – {today}</b>\n{len(deals)} mẫu giảm ≥{MIN_DISCOUNT}%, dưới {MAX_PRICE:,}円 👇"})
+       "text": f"☀️ <b>Coach Outlet JP – {today()}</b>\n{len(deals)} túi/ví giảm ≥{MIN_DISCOUNT}%, dưới {MAX_PRICE:,}円 👇\n"
+               f"Danh mục có ở cuối và được ghim lên đầu chat."})
     failed = 0
     for x in deals:
         try:
-            imgs = photos(x)  # tải lúc gửi, không giữ ~2000 ảnh trong RAM
+            imgs = photos(x)  # tải lúc gửi, không giữ ~1600 ảnh trong RAM
             if imgs:
-                media = [{"type": "photo", "media": f"attach://p{i}"} for i in range(len(imgs))]
-                media[0] |= {"caption": x["cap"], "parse_mode": "HTML"}
-                tg(cfg, "sendMediaGroup", data={"chat_id": chat_id, "media": json.dumps(media)},
-                   files={f"p{i}": (f"p{i}.jpg", b) for i, b in enumerate(imgs)})
+                tg(cfg, "sendPhoto", data={"chat_id": chat_id, "caption": x["cap"], "parse_mode": "HTML"},
+                   files={"photo": ("p.jpg", collage(imgs, x["discount_rate"]))})
             else:
                 tg(cfg, "sendMessage", data={"chat_id": chat_id, "text": x["cap"], "parse_mode": "HTML"})
         except Exception as e:  # một mẫu lỗi thì bỏ qua, gửi tiếp các mẫu khác
             failed += 1
             print("Lỗi", x["model_cd"], e)
         time.sleep(3)  # Telegram giới hạn ~20 tin/phút vào một chat
+    first = None
+    for text in index_msgs(deals):
+        r = tg(cfg, "sendMessage", data={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+        first = first or r["result"]["message_id"]
+    try:  # ghim danh mục mới nhất lên đầu chat
+        tg(cfg, "pinChatMessage", data={"chat_id": chat_id, "message_id": first, "disable_notification": True})
+    except Exception as e:
+        print("Không ghim được:", e)
     return failed
 
 
@@ -141,6 +252,10 @@ def selftest():
              {**base, "model_cd": "W1", "category_m_name": "財布"}]
     got = [(x["model_cd"], x["product_color_name"]) for x in pick(items)]
     assert got == [("AB1234", "BLACK"), ("AB1234", "BROWN"), ("W1", "BLACK")], got
+    size, specs = parse_exp("【公式】タイトル<br>長い説明文" + "あ" * 70 + "<br>・ナッパレザー<br>・縦18.5cmx横22cmxマチ8.5cm"
+                            "<br>・表示価格はアウトレット価格<br>※注意<br>【COACHについて】・歴史")
+    assert (size, specs) == ("Cao 18.5 × Rộng 22 × Dày 8.5 cm", ["ナッパレザー"]), (size, specs)
+    assert [price_tag(p) for p in (9999, 10000, 29999, 49999)] == ["#duoi1man", "#duoi2man", "#duoi3man", "#duoi5man"]
 
 
 if __name__ == "__main__":
@@ -154,9 +269,17 @@ if __name__ == "__main__":
         sys.exit()
     deals = pick(fetch_all())
     if "--limit" in args: deals = deals[:int(args[args.index("--limit") + 1])]
-    for i, x in enumerate(deals, 1): x["cap"] = caption(x, i, len(deals))
+    order = list(CATS)
+    for rank, x in enumerate(deals): x["hot"] = rank < N_HOT
+    # gom theo loại để danh mục và số thứ tự liền mạch (1–230 túi đeo vai, ...); trong mỗi loại vẫn theo bán chạy
+    deals.sort(key=lambda x: order.index(x["category_m_name"]) if x["category_m_name"] in order else len(order))
+    for no, x in enumerate(deals, 1):
+        x["no"] = no
+        x["vi"] = html.unescape(translate(x["product_name"].replace("【公式】", "").strip(), "vi")) or x["model_cd"]
+        x["cap"] = caption(x)
     if cfg is None:
         for x in deals: print(x["cap"], "\n")
+        for m in index_msgs(deals): print(m)
         print(f"Tổng: {len(deals)} mẫu")
     else:
         failed = 0
