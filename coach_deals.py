@@ -78,18 +78,41 @@ def pick(items):
     return out
 
 
-@functools.cache  # nhiều màu cùng tên mẫu -> chỉ dịch một lần
-def translate(text, lang):
-    # shortcut: endpoint web miễn phí, không chính thức của Google Translate; nếu bị chặn thì đổi sang API có key
-    for wait in (10, 30, 60, None):
-        try:
-            r = requests.get("https://translate.googleapis.com/translate_a/single",
-                             params={"client": "gtx", "sl": "ja", "tl": lang, "dt": "t", "q": text}, timeout=20)
-            r.raise_for_status()
-            return html.escape("".join(seg[0] for seg in r.json()[0]))  # escape để & < không làm hỏng HTML của Telegram
-        except Exception:
-            if wait is None: return ""  # dịch lỗi thì vẫn gửi tên tiếng Nhật
-            time.sleep(wait)  # thường là 429 (gọi quá nhiều) -> đợi rồi thử lại
+TR_FILE = HERE / "translations.json"  # bản dịch đã có, lưu lại trong repo để mỗi ngày chỉ dịch mẫu mới
+TR = json.loads(TR_FILE.read_text("utf-8")) if TR_FILE.exists() else {"en": {}, "vi": {}}
+
+
+def translate_many(texts, lang):
+    """Dịch các câu chưa có trong TR, gộp nhiều câu vào một lần gọi để Google không chặn (429)."""
+    # shortcut: endpoint web miễn phí, không chính thức của Google Translate; nếu bị chặn lâu dài thì đổi sang API có key
+    todo = sorted({t for t in texts if t and t not in TR[lang]})
+    batches = []
+    for t in todo:
+        if batches and len("\n".join(batches[-1] + [t])) <= 3000: batches[-1].append(t)
+        else: batches.append([t])
+    for b in batches:
+        for wait in (20, 60, None):
+            try:
+                r = requests.post("https://translate.googleapis.com/translate_a/single", data={"q": "\n".join(b)},
+                                  params={"client": "gtx", "sl": "ja", "tl": lang, "dt": "t"}, timeout=30)
+                r.raise_for_status()
+                out = "".join(seg[0] for seg in r.json()[0]).split("\n")
+                if len(out) == len(b): TR[lang].update(zip(b, (o.strip() for o in out)))
+                break
+            except Exception as e:
+                if wait is None:  # vẫn bị chặn: gửi tiếng Nhật, ngày mai dịch tiếp
+                    print("Dịch lỗi:", e); TR_FILE.write_text(json.dumps(TR, ensure_ascii=False, indent=0), "utf-8"); return
+                time.sleep(wait)
+        time.sleep(1)
+    TR_FILE.write_text(json.dumps(TR, ensure_ascii=False, indent=0), "utf-8")
+
+
+def tr(text, lang):
+    return html.escape(TR[lang].get(text, ""))  # escape để & < không làm hỏng HTML của Telegram
+
+
+def clean_name(x):
+    return x["product_name"].replace("【公式】", "").strip()
 
 
 def parse_exp(exp):
@@ -107,13 +130,8 @@ def details(model_cd):
     try:
         exp = state_of(f"https://brandavenue.rakuten.co.jp/item/{model_cd}/")["itemDetail"]["data"]["product"]["product_exp"]
     except Exception:
-        return "", ""
-    size, specs = parse_exp(exp)
-    vi = translate("\n".join(specs), "vi") if specs else ""
-    out = []
-    for l in vi.splitlines():  # caption Telegram tối đa 1024 ký tự -> phần đặc điểm giữ ≤350
-        if l.strip() and sum(map(len, out)) + len(l) < 350: out.append(f"• {l.strip()}")
-    return size, "\n".join(out)
+        return "", []
+    return parse_exp(exp)
 
 
 def cat_of(x):
@@ -125,9 +143,13 @@ def price_tag(p):
 
 
 def caption(x):
-    name = x["product_name"].replace("【公式】", "").strip()
-    names = "\n".join(f"{flag} {t}" for flag, t in (("🇬🇧", translate(name, "en")), ("🇻🇳", translate(name, "vi"))) if t)
-    size, specs = details(x["model_cd"])
+    name = clean_name(x)
+    names = "\n".join(f"{flag} {t}" for flag, t in (("🇬🇧", tr(name, "en")), ("🇻🇳", tr(name, "vi"))) if t)
+    size, jp = details(x["model_cd"])
+    specs = []
+    for t in filter(None, (tr(l, "vi") for l in jp)):  # caption Telegram tối đa 1024 ký tự -> đặc điểm giữ ≤350
+        if sum(map(len, specs)) + len(t) < 350: specs.append(f"• {t}")
+    specs = "\n".join(specs)
     url = f"https://brandavenue.rakuten.co.jp/item/{x['model_cd']}/?product_color_cd={x['sku_cd']}"
     lines = [f"{'🔥 Bán chạy · ' if x['hot'] else ''}#sp{x['no']} · {today()}", f"<b>{html.escape(name)}</b>", names,
              f"Màu: {x['product_color_name']}", f"📏 {size}" if size else "", specs,
@@ -273,9 +295,12 @@ if __name__ == "__main__":
     for rank, x in enumerate(deals): x["hot"] = rank < N_HOT
     # gom theo loại để danh mục và số thứ tự liền mạch (1–230 túi đeo vai, ...); trong mỗi loại vẫn theo bán chạy
     deals.sort(key=lambda x: order.index(x["category_m_name"]) if x["category_m_name"] in order else len(order))
+    names = [clean_name(x) for x in deals]
+    translate_many(names, "en")
+    translate_many(names + [l for x in deals for l in details(x["model_cd"])[1]], "vi")
     for no, x in enumerate(deals, 1):
         x["no"] = no
-        x["vi"] = html.unescape(translate(x["product_name"].replace("【公式】", "").strip(), "vi")) or x["model_cd"]
+        x["vi"] = TR["vi"].get(clean_name(x)) or x["model_cd"]
         x["cap"] = caption(x)
     if cfg is None:
         for x in deals: print(x["cap"], "\n")
