@@ -9,7 +9,7 @@ Nguồn: shop Coach Outlet chính thức trên Rakuten Fashion.
 import functools, html, io, json, os, re, sys, time, datetime
 from pathlib import Path
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 SHOP = "https://brandavenue.rakuten.co.jp/ba/shop-coachoutlet/"
 IMG = "https://shop.r10s.jp/stylife/cabinet/item/{folder}/{name}_{n}.jpg"
@@ -199,12 +199,25 @@ def collage(imgs, discount):
 def photos(x):
     name = x["main_img"].rsplit("_", 1)[0].lower()          # QV4244-01_1.jpg -> qv4244-01
     folder = x["model_cd"].lower()[-3:]                       # qv4244 -> 244
-    out = []
-    for n in range(1, PHOTOS_PER_ITEM + 1):
+    good, cut = [], []
+    for n in range(1, 11):  # mỗi mẫu có ~5–10 ảnh; ưu tiên ảnh túi nguyên vẹn, ảnh người bị cắt xếp sau
         r = requests.get(IMG.format(folder=folder, name=name, n=n), headers=UA, timeout=30)
-        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/jpeg"):
-            out.append(r.content)
-    return out
+        if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/jpeg"): break
+        (cut if is_cut(Image.open(io.BytesIO(r.content)).convert("RGB")) else good).append(r.content)
+        if len(good) == PHOTOS_PER_ITEM: break
+    return (good + cut)[:PHOTOS_PER_ITEM]
+
+
+def is_cut(im):
+    """Ảnh bị cắt ngang (người mẫu mất đầu/chân, ảnh cận cảnh): mép trên/dưới của vật là một đường thẳng dày đặc sát khung."""
+    W, H = im.size
+    g = ImageChops.difference(im, Image.new("RGB", im.size, im.getpixel((2, 2)))).convert("L").point(lambda v: 255 if v > 25 else 0)
+    bb = g.getbbox()
+    if not bb: return False
+    # dòng đầu/cuối có >20% điểm là vật thể (xét vài dòng vì viền JPEG hay lệch 1–2 px)
+    dense = lambda y0: any(g.crop((0, y, W, y + 1)).histogram()[255] > 0.2 * W for y in range(y0, y0 + 6))
+    # ảnh Coach: khung ảnh người mẫu nằm ở y≈150..1650 trên nền 1800 -> "sát khung" = trong 9% trên/dưới
+    return (bb[1] <= 0.09 * H and dense(bb[1])) or (bb[3] >= 0.91 * H and dense(bb[3] - 6))
 
 
 def index_msgs(deals):
@@ -277,6 +290,12 @@ def selftest():
     size, specs = parse_exp("【公式】タイトル<br>長い説明文" + "あ" * 70 + "<br>・ナッパレザー<br>・縦18.5cmx横22cmxマチ8.5cm"
                             "<br>・表示価格はアウトレット価格<br>※注意<br>【COACHについて】・歴史")
     assert (size, specs) == ("Cao 18.5 × Rộng 22 × Dày 8.5 cm", ["ナッパレザー"]), (size, specs)
+    def canvas(box):  # nền xám 1500x1800 với một khối đen
+        im = Image.new("RGB", (1500, 1800), (240, 240, 240)); ImageDraw.Draw(im).rectangle(box, fill="black"); return im
+    assert not is_cut(canvas((400, 500, 1100, 1400)))   # túi nằm gọn giữa ảnh
+    assert not is_cut(canvas((400, 900, 1100, 1400)))   # ví cạnh trên thẳng nhưng không sát khung
+    assert is_cut(canvas((500, 300, 1000, 1650)))       # người mẫu bị cắt chân ở mép khung
+    assert is_cut(canvas((200, 0, 1500, 1800)))         # ảnh tràn viền, mất đầu
     assert [price_tag(p) for p in (9999, 10000, 29999, 49999)] == ["#duoi1man", "#duoi2man", "#duoi3man", "#duoi5man"]
 
 
