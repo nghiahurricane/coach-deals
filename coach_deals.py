@@ -16,7 +16,7 @@ MIN_DISCOUNT = 30   # % giảm tối thiểu
 MAX_PRICE = 50000   # giá bán phải dưới mức này (yên)
 N_HOT = 20          # 20 mẫu đầu theo thứ tự bán chạy được gắn 🔥
 PHOTOS_PER_ITEM = 4
-TZ_HOURS = 7        # giờ Việt Nam, dùng cho ngày trên tin nhắn
+TZ_HOURS = 9        # giờ Nhật, dùng cho ngày trên tin nhắn
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) coach-deals/1.0"}
 CFG = Path(__file__).with_name("telegram.json")
 
@@ -42,11 +42,19 @@ def yen(s):
     return int(s.replace(",", "").replace("円", ""))
 
 
+WALLETS = {"財布", "コインケース・小銭入れ・札入れ", "名刺入れ・カードケース"}
+
+
+def is_bag_or_wallet(cat):
+    # "その他のバッグ" là dây đeo/phụ kiện túi -> bỏ
+    return cat in WALLETS or (("バッグ" in cat or "リュック" in cat) and cat != "その他のバッグ")
+
+
 def pick(items):
     seen, out = set(), []
     for x in items:
         key = (x["model_cd"], x["product_color_name"])
-        if key in seen or x["inventory_exist_flg"] != 1: continue
+        if key in seen or x["inventory_exist_flg"] != 1 or not is_bag_or_wallet(x.get("category_m_name", "")): continue
         if x["discount_rate"] < MIN_DISCOUNT or yen(x["real_selling_price"]) >= MAX_PRICE: continue
         seen.add(key); out.append(x)
     return out
@@ -125,11 +133,14 @@ def load_cfg():
 
 
 def selftest():
-    base = dict(model_cd="AB1234", product_color_name="BLACK", inventory_exist_flg=1, discount_rate=30, real_selling_price="49,999円")
+    base = dict(model_cd="AB1234", product_color_name="BLACK", inventory_exist_flg=1, discount_rate=30, real_selling_price="49,999円",
+                category_m_name="ショルダーバッグ")
     items = [base, {**base}, {**base, "model_cd": "X1", "discount_rate": 29}, {**base, "model_cd": "X2", "inventory_exist_flg": 0},
-             {**base, "model_cd": "X3", "real_selling_price": "50,000円"}, {**base, "product_color_name": "BROWN"}]
+             {**base, "model_cd": "X3", "real_selling_price": "50,000円"}, {**base, "product_color_name": "BROWN"},
+             {**base, "model_cd": "X4", "category_m_name": "その他のバッグ"}, {**base, "model_cd": "X5", "category_m_name": "ベルト"},
+             {**base, "model_cd": "W1", "category_m_name": "財布"}]
     got = [(x["model_cd"], x["product_color_name"]) for x in pick(items)]
-    assert got == [("AB1234", "BLACK"), ("AB1234", "BROWN")], got
+    assert got == [("AB1234", "BLACK"), ("AB1234", "BROWN"), ("W1", "BLACK")], got
 
 
 if __name__ == "__main__":
