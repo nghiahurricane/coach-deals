@@ -182,11 +182,11 @@ def collage(imgs, discount):
     body, side_w = H - FOOT, W - MAIN - GAP
     ims = [Image.open(io.BytesIO(b)).convert("RGB") for b in imgs]
     out = Image.new("RGB", (W, H), "white")
-    out.paste(fit(ims[0], MAIN, body), (0, 0))
-    ch = (body - 2 * GAP) // 3
-    for k in range(3):
-        cell = fit(ims[k + 1], side_w, ch) if k + 1 < len(ims) else Image.new("RGB", (side_w, ch), (240, 240, 240))
-        out.paste(cell, (MAIN + GAP, k * (ch + GAP)))
+    side = ims[1:4]  # mẫu ít ảnh: cột phải chia đều số ảnh có, 1 ảnh thì ảnh chính chiếm hết chiều ngang
+    out.paste(fit(ims[0], MAIN if side else W, body), (0, 0))
+    ch = (body - (len(side) - 1) * GAP) // max(len(side), 1)
+    for k, im in enumerate(side):
+        out.paste(fit(im, side_w, ch), (MAIN + GAP, k * (ch + GAP)))
     d = ImageDraw.Draw(out)
     d.ellipse((22, 22, 232, 232), fill=(225, 30, 45), outline="white", width=7)
     d.text((127, 92), "GIẢM", font=font(36), fill="white", anchor="mm")
