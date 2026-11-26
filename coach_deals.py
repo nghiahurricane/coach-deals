@@ -37,6 +37,11 @@ def today():
     return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=TZ_HOURS)).strftime("%d/%m")
 
 
+def sp(x):
+    """Mã mẫu gắn ngày (#sp412_2611) để bấm vào không lẫn mẫu cùng số của hôm khác."""
+    return f"#sp{x['no']}_{today().replace('/', '')}"
+
+
 def state_of(url, **params):
     h = requests.get(url, params=params, headers=UA, timeout=30).text
     return json.JSONDecoder().raw_decode(h, h.index("{", h.index("window.__INITIAL_STATE__")))[0]
@@ -151,7 +156,7 @@ def caption(x):
         if sum(map(len, specs)) + len(t) < 350: specs.append(f"• {t}")
     specs = "\n".join(specs)
     url = f"https://brandavenue.rakuten.co.jp/item/{x['model_cd']}/?product_color_cd={x['sku_cd']}"
-    lines = [f"{'🔥 Bán chạy · ' if x['hot'] else ''}#sp{x['no']} · {today()}", f"<b>{html.escape(name)}</b>", names,
+    lines = [f"{'🔥 Bán chạy · ' if x['hot'] else ''}{sp(x)} · #ngay{today().replace('/', '')}", f"<b>{html.escape(name)}</b>", names,
              f"Màu: {x['product_color_name']}", f"📏 {size}" if size else "", specs,
              f"Giá: <b>{x['real_selling_price']}</b>  (gốc <s>{x['fixed_price_add_tax']}</s>)  <b>-{x['discount_rate']}%</b>",
              f"#{cat_of(x)[0]} {price_tag(yen(x['real_selling_price']))}", url]
@@ -222,11 +227,11 @@ def is_cut(im):
 
 def index_msgs(deals):
     """Danh mục cả ngày, chia theo loại; bấm #spN để nhảy tới mẫu đó."""
-    out, cur, last = [], f"📋 <b>Danh mục {today()}</b> – bấm #spSỐ để xem mẫu, bấm 🔍 trong chat để tìm theo tên\n", None
+    out, cur, last = [], f"📋 <b>Danh mục {today()}</b> – bấm mã #sp để xem mẫu, bấm 🔍 trong chat để tìm theo tên\n", None
     for x in deals:
         tag, label = cat_of(x)
         line = ("" if tag == last else f"\n<b>{label}</b> #{tag}\n") + \
-               f"#sp{x['no']} {html.escape(x['vi'][:38])} · {x['real_selling_price']} -{x['discount_rate']}%\n"
+               f"{sp(x)} {html.escape(x['vi'][:38])} · {x['real_selling_price']} -{x['discount_rate']}%\n"
         last = tag
         if len(cur) + len(line) > 4000: out.append(cur); cur = ""
         cur += line
