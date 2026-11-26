@@ -7,6 +7,9 @@ on:
       limit:
         description: "Chỉ gửi N mẫu (để thử); để trống = gửi hết"
         required: false
+      chat_id:
+        description: "Chỉ gửi cho chat_id này (vd. gửi bù cho 1 người); để trống = gửi cả danh sách"
+        required: false
 jobs:
   send:
     runs-on: ubuntu-latest
@@ -20,7 +23,7 @@ jobs:
       - run: python coach_deals.py ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ inputs.chat_id || secrets.TELEGRAM_CHAT_ID }}
       # lưu bản dịch mới vào repo (lần sau khỏi dịch lại; commit đều đặn cũng giữ lịch chạy không bị GitHub tắt sau 60 ngày)
       - if: always()
         run: |
