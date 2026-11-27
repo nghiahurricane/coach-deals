@@ -43,8 +43,14 @@ def sp(x):
 
 
 def state_of(url, **params):
-    h = requests.get(url, params=params, headers=UA, timeout=30).text
-    return json.JSONDecoder().raw_decode(h, h.index("{", h.index("window.__INITIAL_STATE__")))[0]
+    for wait in (30, 120, 300, None):  # trang đôi khi trả lỗi tạm thời; thử lại thưa dần
+        r = requests.get(url, params=params, headers=UA, timeout=30)
+        h = r.text
+        if "window.__INITIAL_STATE__" in h:
+            return json.JSONDecoder().raw_decode(h, h.index("{", h.index("window.__INITIAL_STATE__")))[0]
+        print(f"Trang lạ {r.status_code} {r.url}: {h[:300]!r}", flush=True)
+        if wait is None: raise RuntimeError(f"Không đọc được {r.url}")
+        time.sleep(wait)
 
 
 def fetch(page=1):
