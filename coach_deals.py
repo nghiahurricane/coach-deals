@@ -42,8 +42,8 @@ def sp(x):
     return f"#sp{x['no']}_{today().replace('/', '')}"
 
 
-def state_of(url, **params):
-    for wait in (30, 120, 300, None):  # trang đôi khi trả lỗi tạm thời; thử lại thưa dần
+def state_of(url, waits=(30, 120, 300), **params):
+    for wait in (*waits, None):  # Rakuten đôi khi trả 503 tạm thời; thử lại thưa dần
         r = requests.get(url, params=params, headers=UA, timeout=30)
         h = r.text
         if "window.__INITIAL_STATE__" in h:
@@ -62,6 +62,7 @@ def fetch_all():
     items = []
     for page in range(1, 50):  # shop hiện có ~12 trang; 50 là giới hạn an toàn
         data = fetch(page)
+        time.sleep(1)  # đọc chậm cho lịch sự, dồn dập dễ bị Rakuten trả 503
         if not data: break
         items += data
     return items
@@ -138,8 +139,9 @@ def parse_exp(exp):
 
 @functools.cache  # một lần cho mỗi mẫu, dùng chung cho mọi màu
 def details(model_cd):
+    time.sleep(1)  # ~480 trang chi tiết liền nhau: giãn ra để không bị 503
     try:
-        exp = state_of(f"https://brandavenue.rakuten.co.jp/item/{model_cd}/")["itemDetail"]["data"]["product"]["product_exp"]
+        exp = state_of(f"https://brandavenue.rakuten.co.jp/item/{model_cd}/", waits=(10,))["itemDetail"]["data"]["product"]["product_exp"]
     except Exception:
         return "", []
     return parse_exp(exp)

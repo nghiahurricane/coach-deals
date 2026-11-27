@@ -1,7 +1,7 @@
 name: Coach deals
 on:
   schedule:
-    - cron: "0 23 * * *"  # 8:00 sáng giờ Nhật (23:00 UTC hôm trước); GitHub có thể chạy trễ 5–30 phút
+    - cron: "17 22 * * *"  # 7:17 sáng giờ Nhật; tránh giờ chẵn vì GitHub dồn lịch giờ chẵn nên hay trễ, có hôm trễ vài tiếng
   workflow_dispatch:       # nút "Run workflow" để chạy tay
     inputs:
       limit:
