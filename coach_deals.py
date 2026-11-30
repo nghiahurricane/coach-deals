@@ -22,6 +22,8 @@ CONTACT = ("FB: Thư Ngô", "ZL: 0855525529")  # chữ ở chân ảnh ghép
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) coach-deals/1.0"}
 HERE = Path(__file__).parent
 CFG = HERE / "telegram.json"
+MARK = HERE / "last_sent.txt"  # ngày đã gửi theo lịch, để các lượt lịch sau trong ngày bỏ qua
+SEND_AT, EARLY = (7, 30), 90 * 60  # bắt đầu gửi 7:30 sáng; lượt lịch tới sớm quá 90 phút thì để lượt sau
 FONTS = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/arialbd.ttf"]
 
 # loại Rakuten -> (hashtag, tên hiển thị); thứ tự ở đây = thứ tự gửi
@@ -31,6 +33,17 @@ CATS = {"ショルダーバッグ": ("tui_deo_vai", "Túi đeo vai"), "トート
         "財布": ("vi", "Ví"), "コインケース・小銭入れ・札入れ": ("vi_xu", "Ví xu, ví tiền"),
         "名刺入れ・カードケース": ("vi_the", "Ví thẻ")}
 OTHER = ("tui_khac", "Túi khác")
+
+
+def jst_now():
+    return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=TZ_HOURS)
+
+
+def wait_for_slot(now, last):
+    """Lượt chạy theo lịch: số giây phải chờ tới 7:30, hoặc None nếu hôm nay đã gửi / còn sớm quá."""
+    if last == now.date().isoformat(): return None
+    wait = (now.replace(hour=SEND_AT[0], minute=SEND_AT[1], second=0, microsecond=0) - now).total_seconds()
+    return None if wait > EARLY else max(wait, 0)
 
 
 def today():
@@ -256,31 +269,40 @@ def tg(cfg, method, **kw):
     raise RuntimeError(f"Telegram {method}: vẫn bị giới hạn tốc độ")
 
 
-def send(cfg, chat_id, deals):
-    tg(cfg, "sendMessage", data={"chat_id": chat_id, "parse_mode": "HTML",
+def send(cfg, chats, deals):
+    """Gửi từng mẫu cho mọi người nhận cùng lúc (ghép ảnh một lần), danh mục ở cuối rồi ghim."""
+    for chat_id in chats:
+        tg(cfg, "sendMessage", data={"chat_id": chat_id, "parse_mode": "HTML",
        "text": f"☀️ <b>Coach Outlet JP – {today()}</b>\n{len(deals)} túi/ví giảm ≥{MIN_DISCOUNT}%, dưới {MAX_PRICE:,}円 👇\n"
                f"Danh mục có ở cuối và được ghim lên đầu chat."})
     failed = 0
     for x in deals:
         try:
             imgs = photos(x)  # tải lúc gửi, không giữ ~1600 ảnh trong RAM
-            if imgs:
-                tg(cfg, "sendPhoto", data={"chat_id": chat_id, "caption": x["cap"], "parse_mode": "HTML"},
-                   files={"photo": ("p.jpg", collage(imgs, x["discount_rate"]))})
-            else:
-                tg(cfg, "sendMessage", data={"chat_id": chat_id, "text": x["cap"], "parse_mode": "HTML"})
-        except Exception as e:  # một mẫu lỗi thì bỏ qua, gửi tiếp các mẫu khác
-            failed += 1
-            print("Lỗi", x["model_cd"], e)
+            pic = collage(imgs, x["discount_rate"]) if imgs else None
+        except Exception as e:
+            pic = None
+            print("Lỗi ảnh", x["model_cd"], e)
+        for chat_id in chats:
+            try:
+                if pic:
+                    tg(cfg, "sendPhoto", data={"chat_id": chat_id, "caption": x["cap"], "parse_mode": "HTML"},
+                       files={"photo": ("p.jpg", pic)})
+                else:
+                    tg(cfg, "sendMessage", data={"chat_id": chat_id, "text": x["cap"], "parse_mode": "HTML"})
+            except Exception as e:  # một mẫu lỗi thì bỏ qua, gửi tiếp các mẫu khác
+                failed += 1
+                print("Lỗi", chat_id, x["model_cd"], e)
         time.sleep(3)  # Telegram giới hạn ~20 tin/phút vào một chat
-    first = None
-    for text in index_msgs(deals):
-        r = tg(cfg, "sendMessage", data={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-        first = first or r["result"]["message_id"]
-    try:  # ghim danh mục mới nhất lên đầu chat
-        tg(cfg, "pinChatMessage", data={"chat_id": chat_id, "message_id": first, "disable_notification": True})
-    except Exception as e:
-        print("Không ghim được:", e)
+    for chat_id in chats:
+        first = None
+        for text in index_msgs(deals):
+            r = tg(cfg, "sendMessage", data={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+            first = first or r["result"]["message_id"]
+        try:  # ghim danh mục mới nhất lên đầu chat
+            tg(cfg, "pinChatMessage", data={"chat_id": chat_id, "message_id": first, "disable_notification": True})
+        except Exception as e:
+            print("Không ghim được:", e)
     return failed
 
 
@@ -309,6 +331,9 @@ def selftest():
     assert not is_cut(canvas((400, 900, 1100, 1400)))   # ví cạnh trên thẳng nhưng không sát khung
     assert is_cut(canvas((500, 300, 1000, 1650)))       # người mẫu bị cắt chân ở mép khung
     assert is_cut(canvas((200, 0, 1500, 1800)))         # ảnh tràn viền, mất đầu
+    t = lambda h, m: datetime.datetime(2026, 12, 1, h, m)
+    assert wait_for_slot(t(5, 59), "") is None and wait_for_slot(t(6, 0), "") == 5400
+    assert wait_for_slot(t(9, 0), "") == 0 and wait_for_slot(t(9, 0), "2026-12-01") is None
     assert [price_tag(p) for p in (9999, 10000, 29999, 49999)] == ["#duoi1man", "#duoi2man", "#duoi3man", "#duoi5man"]
 
 
@@ -321,7 +346,13 @@ if __name__ == "__main__":
             c = (u.get("message") or {}).get("chat", {})
             print(c.get("id"), c.get("first_name") or c.get("title"))
         sys.exit()
+    scheduled = os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+    if scheduled:  # mỗi đêm GitHub chạy nhiều lượt (lịch hay trễ vài tiếng); lượt hợp lệ đầu tiên gửi
+        wait = wait_for_slot(jst_now(), MARK.read_text().strip() if MARK.exists() else "")
+        if wait is None: print("Hôm nay đã gửi hoặc còn sớm, để lượt sau"); sys.exit()
+        send_at = time.time() + wait
     deals = pick(fetch_all())
+    if scheduled: MARK.write_text(jst_now().date().isoformat())  # đọc được shop rồi mới đánh dấu, lỗi 503 thì lượt sau thử lại
     if "--limit" in args: deals = deals[:int(args[args.index("--limit") + 1])]
     order = list(CATS)
     for rank, x in enumerate(deals): x["hot"] = rank < N_HOT
@@ -339,8 +370,7 @@ if __name__ == "__main__":
         for m in index_msgs(deals): print(m)
         print(f"Tổng: {len(deals)} mẫu")
     else:
-        failed = 0
-        for chat_id in str(cfg["chat_id"]).split(","):  # nhiều người nhận: "id1,id2"
-            failed += send(cfg, chat_id.strip(), deals)
+        if scheduled: time.sleep(max(send_at - time.time(), 0))
+        failed = send(cfg, [c.strip() for c in str(cfg["chat_id"]).split(",")], deals)  # nhiều người nhận: "id1,id2"
         print(f"Đã gửi {len(deals)} mẫu, lỗi {failed}")
         sys.exit(1 if failed else 0)
