@@ -226,20 +226,22 @@ def photos(x):
     name = x["main_img"].rsplit("_", 1)[0].lower()          # QV4244-01_1.jpg -> qv4244-01
     folder = x["model_cd"].lower()[-3:]                       # qv4244 -> 244
     good, cut = [], []
-    for n in range(1, 11):  # mỗi mẫu có ~5–10 ảnh; ưu tiên ảnh túi nguyên vẹn, ảnh người bị cắt xếp sau
+    for n in range(1, 11):  # mỗi mẫu có ~5–10 ảnh; ưu tiên ảnh túi nguyên vẹn, ảnh người mẫu/cận cảnh xếp sau
         r = requests.get(IMG.format(folder=folder, name=name, n=n), headers=UA, timeout=30)
         if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/jpeg"): break
-        (cut if is_cut(Image.open(io.BytesIO(r.content)).convert("RGB")) else good).append(r.content)
+        (cut if not_product(Image.open(io.BytesIO(r.content)).convert("RGB")) else good).append(r.content)
         if len(good) == PHOTOS_PER_ITEM: break
     return (good + cut)[:PHOTOS_PER_ITEM]
 
 
-def is_cut(im):
-    """Ảnh bị cắt ngang (người mẫu mất đầu/chân, ảnh cận cảnh): mép trên/dưới của vật là một đường thẳng dày đặc sát khung."""
+def not_product(im):
+    """Ảnh không phải ảnh sản phẩm trơn: có người mẫu (dáng người cao và hẹp), bị cắt sát khung, hoặc cận cảnh tràn viền."""
     W, H = im.size
     g = ImageChops.difference(im, Image.new("RGB", im.size, im.getpixel((2, 2)))).convert("L").point(lambda v: 255 if v > 25 else 0)
     bb = g.getbbox()
     if not bb: return False
+    if min(bb[0] / W, bb[1] / H, 1 - bb[2] / W, 1 - bb[3] / H) < 0.03: return True  # tràn viền: cận cảnh/ảnh người
+    if (bb[3] - bb[1]) / H >= 0.78 and (bb[2] - bb[0]) / W <= 0.65: return True     # cao gần hết khung mà hẹp: dáng người
     # dòng đầu/cuối có >20% điểm là vật thể (xét vài dòng vì viền JPEG hay lệch 1–2 px)
     dense = lambda y0: any(g.crop((0, y, W, y + 1)).histogram()[255] > 0.2 * W for y in range(y0, y0 + 6))
     # ảnh Coach: khung ảnh người mẫu nằm ở y≈150..1650 trên nền 1800 -> "sát khung" = trong 9% trên/dưới
@@ -327,10 +329,12 @@ def selftest():
     assert (size, specs) == ("Cao 18.5 × Rộng 22 × Dày 8.5 cm", ["ナッパレザー"]), (size, specs)
     def canvas(box):  # nền xám 1500x1800 với một khối đen
         im = Image.new("RGB", (1500, 1800), (240, 240, 240)); ImageDraw.Draw(im).rectangle(box, fill="black"); return im
-    assert not is_cut(canvas((400, 500, 1100, 1400)))   # túi nằm gọn giữa ảnh
-    assert not is_cut(canvas((400, 900, 1100, 1400)))   # ví cạnh trên thẳng nhưng không sát khung
-    assert is_cut(canvas((500, 300, 1000, 1650)))       # người mẫu bị cắt chân ở mép khung
-    assert is_cut(canvas((200, 0, 1500, 1800)))         # ảnh tràn viền, mất đầu
+    assert not not_product(canvas((400, 500, 1100, 1400)))   # túi nằm gọn giữa ảnh
+    assert not not_product(canvas((400, 900, 1100, 1400)))   # ví cạnh trên thẳng nhưng không sát khung
+    assert not_product(canvas((500, 300, 1000, 1650)))       # người mẫu bị cắt chân ở mép khung
+    assert not_product(canvas((200, 0, 1500, 1800)))         # ảnh tràn viền, mất đầu
+    assert not_product(canvas((600, 180, 1000, 1650)))       # người mẫu đứng: cao, hẹp
+    assert not not_product(canvas((300, 180, 1400, 1630)))   # túi to có quai dài: cao nhưng rộng
     t = lambda h, m: datetime.datetime(2026, 12, 1, h, m)
     assert wait_for_slot(t(5, 59), "") is None and wait_for_slot(t(6, 0), "") == 5400
     assert wait_for_slot(t(9, 0), "") == 0 and wait_for_slot(t(9, 0), "2026-12-01") is None
