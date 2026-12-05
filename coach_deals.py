@@ -360,8 +360,9 @@ if __name__ == "__main__":
     if "--limit" in args: deals = deals[:int(args[args.index("--limit") + 1])]
     order = list(CATS)
     for rank, x in enumerate(deals): x["hot"] = rank < N_HOT
-    # gom theo loại để danh mục và số thứ tự liền mạch (1–230 túi đeo vai, ...); trong mỗi loại vẫn theo bán chạy
-    deals.sort(key=lambda x: order.index(x["category_m_name"]) if x["category_m_name"] in order else len(order))
+    # gom theo loại để danh mục và số thứ tự liền mạch (1–230 túi đeo vai, ...); trong mỗi loại rẻ → đắt
+    deals.sort(key=lambda x: (order.index(x["category_m_name"]) if x["category_m_name"] in order else len(order),
+                              yen(x["real_selling_price"])))
     names = [clean_name(x) for x in deals]
     translate_many(names, "en")
     translate_many(names + [l for x in deals for l in details(x["model_cd"])[1]], "vi")
