@@ -350,7 +350,8 @@ if __name__ == "__main__":
             c = (u.get("message") or {}).get("chat", {})
             print(c.get("id"), c.get("first_name") or c.get("title"))
         sys.exit()
-    scheduled = os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+    # lượt hằng ngày: lịch GitHub hoặc cron-job.org gọi vào với daily=true
+    scheduled = os.environ.get("GITHUB_EVENT_NAME") == "schedule" or os.environ.get("DAILY") == "true"
     if scheduled:  # mỗi đêm GitHub chạy nhiều lượt (lịch hay trễ vài tiếng); lượt hợp lệ đầu tiên gửi
         wait = wait_for_slot(jst_now(), MARK.read_text().strip() if MARK.exists() else "")
         if wait is None: print("Hôm nay đã gửi hoặc còn sớm, để lượt sau"); sys.exit()
